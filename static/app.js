@@ -20,6 +20,91 @@ document.addEventListener('DOMContentLoaded', () => {
             applyTheme(current === 'dark' ? 'light' : 'dark');
         });
     }
+
+    // Controle de Sidebar Responsiva (Mobile)
+    const sidebar = document.getElementById('sidebar');
+    const hamburgerBtn = document.getElementById('hamburgerBtn');
+    const sidebarCloseBtn = document.getElementById('sidebarCloseBtn');
+    const sidebarOverlay = document.getElementById('sidebarOverlay');
+
+    function toggleSidebar() {
+        sidebar.classList.toggle('show');
+        sidebarOverlay.classList.toggle('show');
+        document.body.classList.toggle('no-scroll');
+    }
+
+    if (hamburgerBtn && sidebar && sidebarOverlay) {
+        hamburgerBtn.addEventListener('click', toggleSidebar);
+    }
+    if (sidebarCloseBtn) {
+        sidebarCloseBtn.addEventListener('click', toggleSidebar);
+    }
+    if (sidebarOverlay) {
+        sidebarOverlay.addEventListener('click', toggleSidebar);
+    }
+
+    // Navegação Semanal por AJAX (SPA-style) para evitar page reloads e agilizar cliques
+    document.body.addEventListener('click', async (event) => {
+        const navBtn = event.target.closest('.nav-week-btn-small');
+        if (!navBtn) return;
+        
+        event.preventDefault();
+        const url = navBtn.getAttribute('href');
+        if (!url) return;
+        
+        try {
+            const tableContainer = document.querySelector('.habits-table-container');
+            if (tableContainer) tableContainer.style.opacity = '0.6';
+
+            const response = await fetch(url, {
+                headers: {
+                    'X-Requested-With': 'XMLHttpRequest'
+                }
+            });
+            if (!response.ok) throw new Error('Falha ao carregar semana');
+            
+            const html = await response.text();
+            const parser = new DOMParser();
+            const doc = parser.parseFromString(html, 'text/html');
+            
+            // Atualizar URL sem recarregar a página
+            window.history.pushState({}, '', url);
+            
+            // 1. Atualizar Tabela
+            const newTable = doc.querySelector('.habits-table-container');
+            const currentTable = document.querySelector('.habits-table-container');
+            if (newTable && currentTable) {
+                currentTable.innerHTML = newTable.innerHTML;
+            }
+            
+            // 2. Atualizar KPIs
+            const newKpis = doc.querySelector('.kpis-container');
+            const currentKpis = document.querySelector('.kpis-container');
+            if (newKpis && currentKpis) {
+                currentKpis.innerHTML = newKpis.innerHTML;
+            }
+            
+            // 3. Atualizar Ranking
+            const newRanking = doc.querySelector('.ranking-card');
+            const currentRanking = document.querySelector('.ranking-card');
+            if (newRanking && currentRanking) {
+                currentRanking.innerHTML = newRanking.innerHTML;
+            }
+            
+            // Re-associar listeners de eventos
+            document.querySelectorAll('.habit-toggle').forEach(button => {
+                button.addEventListener('click', handleHabitToggle);
+            });
+            document.querySelectorAll('.meta-input').forEach(input => {
+                input.addEventListener('change', handleMetaChange);
+            });
+            
+            if (tableContainer) tableContainer.style.opacity = '1';
+        } catch (error) {
+            console.error(error);
+            window.location.href = url;
+        }
+    });
 });
 
 function applySavedTheme() {
@@ -50,9 +135,13 @@ async function handleHabitToggle(event) {
         return;
     }
 
+    // Pegar o week_offset da URL corrente
+    const urlParams = new URLSearchParams(window.location.search);
+    const weekOffset = urlParams.get('week_offset') || '0';
+
     button.disabled = true;
     try {
-        const response = await fetch(`/toggle_habito/${habitoId}/${data}`, {
+        const response = await fetch(`/toggle_habito/${habitoId}/${data}?week_offset=${weekOffset}`, {
             method: 'POST',
             headers: {
                 'X-Requested-With': 'XMLHttpRequest'
@@ -138,6 +227,34 @@ function updateKPIsOnPage(kpis, tendencia) {
     updateRankingTable(kpis.habitos_por_performance);
 }
 
+async function handleMetaChange(event) {
+    const input = event.currentTarget;
+    const habitoId = input.dataset.habito;
+    const metaDias = parseInt(input.value, 10);
+
+    if (!habitoId || isNaN(metaDias) || metaDias < 0 || metaDias > 7) return;
+
+    // Pegar o week_offset da URL corrente
+    const urlParams = new URLSearchParams(window.location.search);
+    const weekOffset = urlParams.get('week_offset') || '0';
+
+    try {
+        const response = await fetch(`/update_meta_habito/${habitoId}/${metaDias}?week_offset=${weekOffset}`, {
+            method: 'POST',
+            headers: { 'X-Requested-With': 'XMLHttpRequest' }
+        });
+
+        if (!response.ok) throw new Error('Falha ao atualizar meta');
+
+        const result = await response.json();
+        if (result.kpis && result.tendencia) {
+            updateKPIsOnPage(result.kpis, result.tendencia);
+        }
+    } catch (error) {
+        console.error(error);
+    }
+}
+
 function updateRankingTable(habitosPorPerformance) {
     const rankingList = document.querySelector('.ranking-list');
     if (!rankingList) return;
@@ -170,11 +287,13 @@ function updateRankingTable(habitosPorPerformance) {
         }
         
         stats.innerHTML = `
-            <span class="conclusoes-meta">${habito.conclusoes}/${habito.meta_dias}</span>
+            <span class="conclusoes-meta" title="dias concluídos / total dias no período">${habito.conclusoes}/${habito.total_periodo}d</span>
             ${checkCircleHtml}
             <span class="ranking-streak-divider" style="margin: 0 0.25rem; opacity: 0.4;">|</span>
             <i class="ph ph-fire" style="color: #ff6b35; margin-right: 0.25rem;"></i>
             <span class="streak-value" style="font-weight: 500;">${habito.streak} dias</span>
+            <span class="ranking-streak-divider" style="margin: 0 0.25rem; opacity: 0.4;">|</span>
+            <span style="color: var(--text-secondary); font-size: 0.75rem;">desde ${habito.data_criacao || ''}</span>
             <button class="honeycomb-btn" data-habito-id="${habito.id}" data-habito-nome="${habito.nome}" title="Ver histórico de colmeia" type="button">
                 <i class="ph-fill ph-hexagon"></i>
             </button>

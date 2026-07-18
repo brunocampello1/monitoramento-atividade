@@ -10,6 +10,7 @@ class Habito(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     nome = db.Column(db.String(100), nullable=False)
     meta_dias = db.Column(db.Integer, default=7, nullable=False)  # Meta de dias por semana (0-7)
+    data_criacao = db.Column(db.Date, default=date.today, nullable=False)
     registros = db.relationship('RegistroHabito', backref='habito', lazy=True, cascade="all, delete-orphan")
 
 class RegistroHabito(db.Model):

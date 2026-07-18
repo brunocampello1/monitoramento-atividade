@@ -24,6 +24,16 @@ with app.app_context():
     except Exception:
         db.session.rollback()
 
+    # Auto-migração: adicionar data_criacao em habito (padrão = hoje para registros existentes)
+    try:
+        habito_cols = [row[1] for row in db.session.execute(text("PRAGMA table_info(habito);"))]
+        if 'data_criacao' not in habito_cols:
+            hoje_str = date.today().isoformat()
+            db.session.execute(text(f"ALTER TABLE habito ADD COLUMN data_criacao DATE DEFAULT '{hoje_str}' NOT NULL"))
+            db.session.commit()
+    except Exception:
+        db.session.rollback()
+
 # ==========================================
 # FUNÇÕES AUXILIARES - KPIs
 # ==========================================
@@ -51,67 +61,96 @@ def calcular_streak_registros(registros):
 
 
 def calcular_kpis_habitos(lista_habitos, dias):
-    """Calcula métricas de desempenho dos hábitos com base em metas do usuário"""
+    """Calcula métricas de desempenho dos hábitos.
     
+    - taxa_conclusao_geral: % concluído desde a criação até hoje (período real)
+    - Por hábito: conclusoes = dias concluídos na janela 'dias' (semana visível)
+                  total_periodo = dias desde criação até 31/12 do ano atual
+                  taxa = conclusoes_totais / total_periodo * 100
+    """
     kpis = {
         'taxa_conclusao_geral': 0,
         'melhor_habito': None,
         'habitos_por_performance': [],
         'taxa_cumprimento_metas': 0,
-        'streaks': {}
+        'streaks': {},
+        'periodo_label': ''
     }
-    
+
     if not lista_habitos:
         return kpis
-    
-    total_dias = len(dias)
-    total_conclusoes = 0
-    total_possiveis = len(lista_habitos) * total_dias
+
+    hoje = date.today()
+    fim_ano = date(hoje.year, 12, 31)
+
+    total_conclusoes_global = 0
+    total_possiveis_global = 0
     metas_cumpridas = 0
-    
+
+    # Janela de dias visível na tabela (para marcar o checkbox)
+    set_dias = set(dias)
+
     for habito in lista_habitos:
-        # Contar conclusões deste hábito nos últimos 7 dias
-        conclusoes = sum(1 for reg in habito.registros if reg.data in dias and reg.concluido)
-        taxa_habito = int((conclusoes / total_dias) * 100) if total_dias > 0 else 0
-        
-        # Calcular o streak
+        # Período completo do hábito: criação → 31/12
+        inicio_habito = habito.data_criacao
+        total_periodo = (fim_ano - inicio_habito).days + 1  # inclusive
+        if total_periodo < 1:
+            total_periodo = 1
+
+        # Todos os dias concluídos (histórico completo)
+        todos_concluidos = {reg.data for reg in habito.registros if reg.concluido}
+        conclusoes_total = len(todos_concluidos)
+
+        # Conclusões na semana visível (para exibir na tabela e ranking)
+        conclusoes_semana = sum(1 for reg in habito.registros if reg.data in set_dias and reg.concluido)
+
+        # Taxa geral do período real
+        taxa_periodo = int((conclusoes_total / total_periodo) * 100)
+
+        # Streak
         streak = calcular_streak_registros(habito.registros)
         kpis['streaks'][str(habito.id)] = streak
-        
-        # Verificar se atingiu a meta
-        meta_atingida = conclusoes >= habito.meta_dias
+
+        # Meta semanal (dias concluídos na semana visível vs meta)
+        meta_atingida = conclusoes_semana >= habito.meta_dias
         if meta_atingida:
             metas_cumpridas += 1
-        
-        total_conclusoes += conclusoes
-        
-        # Adicionar à lista de performances
+
+        total_conclusoes_global += conclusoes_total
+        total_possiveis_global += total_periodo
+
+        dias_restantes = (fim_ano - hoje).days
+
         kpis['habitos_por_performance'].append({
             'id': habito.id,
             'nome': habito.nome,
-            'taxa': taxa_habito,
-            'conclusoes': conclusoes,
+            'taxa': taxa_periodo,
+            'conclusoes': conclusoes_total,
+            'conclusoes_semana': conclusoes_semana,
+            'total_periodo': total_periodo,
             'meta_dias': habito.meta_dias,
             'meta_atingida': meta_atingida,
-            'streak': streak
+            'streak': streak,
+            'data_criacao': inicio_habito.strftime('%d/%m/%Y'),
+            'dias_restantes': dias_restantes,
         })
-    
-    # Ordenar por performance
+
+    # Ordenar por taxa do período
     kpis['habitos_por_performance'].sort(key=lambda x: x['taxa'], reverse=True)
-    
+
     # Melhor hábito
     if kpis['habitos_por_performance']:
         melhor = kpis['habitos_por_performance'][0]
         if melhor['taxa'] > 0:
             kpis['melhor_habito'] = melhor
-    
-    # Taxa de conclusão geral (%)
-    kpis['taxa_conclusao_geral'] = int((total_conclusoes / total_possiveis) * 100) if total_possiveis > 0 else 0
-    
-    # Taxa de cumprimento de metas (%)
+
+    # Taxa geral: total concluído / total possível (todos os hábitos, período real)
+    kpis['taxa_conclusao_geral'] = int((total_conclusoes_global / total_possiveis_global) * 100) if total_possiveis_global > 0 else 0
+
+    # Taxa de cumprimento de metas (semana visível)
     total_metas = len(lista_habitos)
     kpis['taxa_cumprimento_metas'] = int((metas_cumpridas / total_metas) * 100) if total_metas > 0 else 0
-    
+
     return kpis
 
 
@@ -160,14 +199,15 @@ def habitos():
 
     lista_habitos = Habito.query.options(joinedload(Habito.registros)).order_by(Habito.nome).all()
     hoje = date.today()
-    fim = hoje + timedelta(weeks=week_offset)
-    dias = [fim - timedelta(days=i) for i in range(6, -1, -1)]
+    domingo = hoje - timedelta(days=(hoje.weekday() + 1) % 7)
+    domingo_ativo = domingo + timedelta(weeks=week_offset)
+    dias = [domingo_ativo + timedelta(days=i) for i in range(7)]
     
     # Calcular KPIs
     kpis = calcular_kpis_habitos(lista_habitos, dias)
     tendencia = calcular_tendencia(lista_habitos)
     
-    return render_template('habitos.html', habitos=lista_habitos, dias=dias, kpis=kpis, tendencia=tendencia, week_offset=week_offset)
+    return render_template('habitos.html', habitos=lista_habitos, dias=dias, kpis=kpis, tendencia=tendencia, week_offset=week_offset, now=hoje)
 
 @app.route('/add_habito', methods=['POST'])
 def add_habito():
@@ -200,8 +240,9 @@ def toggle_habito(habito_id, data_str):
             
         lista_habitos = Habito.query.options(joinedload(Habito.registros)).order_by(Habito.nome).all()
         hoje = date.today()
-        fim = hoje + timedelta(weeks=week_offset)
-        dias = [fim - timedelta(days=i) for i in range(6, -1, -1)]
+        domingo = hoje - timedelta(days=(hoje.weekday() + 1) % 7)
+        domingo_ativo = domingo + timedelta(weeks=week_offset)
+        dias = [domingo_ativo + timedelta(days=i) for i in range(7)]
         kpis = calcular_kpis_habitos(lista_habitos, dias)
         tendencia = calcular_tendencia(lista_habitos)
         
@@ -242,8 +283,9 @@ def update_meta_habito(habito_id, meta_dias):
             
         lista_habitos = Habito.query.options(joinedload(Habito.registros)).order_by(Habito.nome).all()
         hoje = date.today()
-        fim = hoje + timedelta(weeks=week_offset)
-        dias = [fim - timedelta(days=i) for i in range(6, -1, -1)]
+        domingo = hoje - timedelta(days=(hoje.weekday() + 1) % 7)
+        domingo_ativo = domingo + timedelta(weeks=week_offset)
+        dias = [domingo_ativo + timedelta(days=i) for i in range(7)]
         kpis = calcular_kpis_habitos(lista_habitos, dias)
         tendencia = calcular_tendencia(lista_habitos)
         
