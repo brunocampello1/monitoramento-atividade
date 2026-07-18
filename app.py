@@ -25,14 +25,149 @@ with app.app_context():
         db.session.rollback()
 
 # ==========================================
+# FUNÇÕES AUXILIARES - KPIs
+# ==========================================
+def calcular_streak_registros(registros):
+    """Calcula a sequência de dias consecutivos concluídos (streak) de trás para frente"""
+    concluidos = {reg.data for reg in registros if reg.concluido}
+    if not concluidos:
+        return 0
+        
+    hoje = date.today()
+    streak = 0
+    data_esperada = hoje
+    
+    if hoje in concluidos:
+        while data_esperada in concluidos:
+            streak += 1
+            data_esperada -= timedelta(days=1)
+    elif (hoje - timedelta(days=1)) in concluidos:
+        data_esperada = hoje - timedelta(days=1)
+        while data_esperada in concluidos:
+            streak += 1
+            data_esperada -= timedelta(days=1)
+            
+    return streak
+
+
+def calcular_kpis_habitos(lista_habitos, dias):
+    """Calcula métricas de desempenho dos hábitos com base em metas do usuário"""
+    
+    kpis = {
+        'taxa_conclusao_geral': 0,
+        'melhor_habito': None,
+        'habitos_por_performance': [],
+        'taxa_cumprimento_metas': 0,
+        'streaks': {}
+    }
+    
+    if not lista_habitos:
+        return kpis
+    
+    total_dias = len(dias)
+    total_conclusoes = 0
+    total_possiveis = len(lista_habitos) * total_dias
+    metas_cumpridas = 0
+    
+    for habito in lista_habitos:
+        # Contar conclusões deste hábito nos últimos 7 dias
+        conclusoes = sum(1 for reg in habito.registros if reg.data in dias and reg.concluido)
+        taxa_habito = int((conclusoes / total_dias) * 100) if total_dias > 0 else 0
+        
+        # Calcular o streak
+        streak = calcular_streak_registros(habito.registros)
+        kpis['streaks'][str(habito.id)] = streak
+        
+        # Verificar se atingiu a meta
+        meta_atingida = conclusoes >= habito.meta_dias
+        if meta_atingida:
+            metas_cumpridas += 1
+        
+        total_conclusoes += conclusoes
+        
+        # Adicionar à lista de performances
+        kpis['habitos_por_performance'].append({
+            'id': habito.id,
+            'nome': habito.nome,
+            'taxa': taxa_habito,
+            'conclusoes': conclusoes,
+            'meta_dias': habito.meta_dias,
+            'meta_atingida': meta_atingida,
+            'streak': streak
+        })
+    
+    # Ordenar por performance
+    kpis['habitos_por_performance'].sort(key=lambda x: x['taxa'], reverse=True)
+    
+    # Melhor hábito
+    if kpis['habitos_por_performance']:
+        melhor = kpis['habitos_por_performance'][0]
+        if melhor['taxa'] > 0:
+            kpis['melhor_habito'] = melhor
+    
+    # Taxa de conclusão geral (%)
+    kpis['taxa_conclusao_geral'] = int((total_conclusoes / total_possiveis) * 100) if total_possiveis > 0 else 0
+    
+    # Taxa de cumprimento de metas (%)
+    total_metas = len(lista_habitos)
+    kpis['taxa_cumprimento_metas'] = int((metas_cumpridas / total_metas) * 100) if total_metas > 0 else 0
+    
+    return kpis
+
+
+
+def calcular_tendencia(lista_habitos):
+    """Compara performance desta semana com a anterior"""
+    hoje = date.today()
+    semana_atual = [hoje - timedelta(days=i) for i in range(6, -1, -1)]
+    semana_passada = [hoje - timedelta(days=i) for i in range(13, 6, -1)]
+    
+    conclusoes_atual = sum(
+        1 for habito in lista_habitos 
+        for reg in habito.registros 
+        if reg.data in semana_atual and reg.concluido
+    )
+    
+    conclusoes_passada = sum(
+        1 for habito in lista_habitos 
+        for reg in habito.registros 
+        if reg.data in semana_passada and reg.concluido
+    )
+    
+    total_possiveis = len(lista_habitos) * 7
+    taxa_atual = (conclusoes_atual / total_possiveis * 100) if total_possiveis > 0 else 0
+    taxa_passada = (conclusoes_passada / total_possiveis * 100) if total_possiveis > 0 else 0
+    
+    diferenca = taxa_atual - taxa_passada
+    
+    return {
+        'taxa_atual': int(taxa_atual),
+        'taxa_passada': int(taxa_passada),
+        'diferenca': int(diferenca),
+        'direcao': 'up' if diferenca > 0 else ('down' if diferenca < 0 else 'stable')
+    }
+
+
+# ==========================================
 # MÓDULO: HÁBITOS
 # ==========================================
 @app.route('/')
 def habitos():
+    try:
+        week_offset = int(request.args.get('week_offset', 0))
+    except ValueError:
+        week_offset = 0
+
     lista_habitos = Habito.query.options(joinedload(Habito.registros)).order_by(Habito.nome).all()
     hoje = date.today()
-    dias = [hoje - timedelta(days=i) for i in range(6, -1, -1)]
-    return render_template('habitos.html', habitos=lista_habitos, dias=dias)
+    fim = hoje + timedelta(weeks=week_offset)
+    dias = [fim - timedelta(days=i) for i in range(6, -1, -1)]
+    
+    # Calcular KPIs
+    kpis = calcular_kpis_habitos(lista_habitos, dias)
+    tendencia = calcular_tendencia(lista_habitos)
+    
+    return render_template('habitos.html', habitos=lista_habitos, dias=dias, kpis=kpis, tendencia=tendencia, week_offset=week_offset)
 
 @app.route('/add_habito', methods=['POST'])
 def add_habito():
@@ -57,10 +192,25 @@ def toggle_habito(habito_id, data_str):
     db.session.commit()
 
     if request.headers.get('X-Requested-With') == 'XMLHttpRequest':
+        # Recalcular KPIs para retornar atualizado
+        try:
+            week_offset = int(request.args.get('week_offset', 0))
+        except ValueError:
+            week_offset = 0
+            
+        lista_habitos = Habito.query.options(joinedload(Habito.registros)).order_by(Habito.nome).all()
+        hoje = date.today()
+        fim = hoje + timedelta(weeks=week_offset)
+        dias = [fim - timedelta(days=i) for i in range(6, -1, -1)]
+        kpis = calcular_kpis_habitos(lista_habitos, dias)
+        tendencia = calcular_tendencia(lista_habitos)
+        
         return jsonify({
             'concluido': registro.concluido,
             'data': data_str,
-            'habito_id': habito_id
+            'habito_id': habito_id,
+            'kpis': kpis,
+            'tendencia': tendencia
         })
 
     return redirect(url_for('habitos'))
@@ -72,6 +222,75 @@ def delete_habito(habito_id):
     db.session.delete(habito)
     db.session.commit()
     return redirect(url_for('habitos'))
+
+# NOVO: Rota para atualizar meta de hábito
+@app.route('/update_meta_habito/<int:habito_id>/<int:meta_dias>', methods=['POST'])
+def update_meta_habito(habito_id, meta_dias):
+    habito = Habito.query.get_or_404(habito_id)
+    
+    # Validar meta (deve estar entre 0 e 7)
+    if 0 <= meta_dias <= 7:
+        habito.meta_dias = meta_dias
+        db.session.commit()
+    
+    if request.headers.get('X-Requested-With') == 'XMLHttpRequest':
+        # Recalcular KPIs para retornar atualizado
+        try:
+            week_offset = int(request.args.get('week_offset', 0))
+        except ValueError:
+            week_offset = 0
+            
+        lista_habitos = Habito.query.options(joinedload(Habito.registros)).order_by(Habito.nome).all()
+        hoje = date.today()
+        fim = hoje + timedelta(weeks=week_offset)
+        dias = [fim - timedelta(days=i) for i in range(6, -1, -1)]
+        kpis = calcular_kpis_habitos(lista_habitos, dias)
+        tendencia = calcular_tendencia(lista_habitos)
+        
+        return jsonify({
+            'success': True,
+            'meta_dias': habito.meta_dias,
+            'kpis': kpis,
+            'tendencia': tendencia
+        })
+    
+    return redirect(url_for('habitos'))
+
+
+@app.route('/habito/<int:habito_id>/history')
+def habito_history(habito_id):
+    habito = Habito.query.options(joinedload(Habito.registros)).get_or_404(habito_id)
+    
+    hoje = date.today()
+    # Queremos os últimos 30 dias (inclusive hoje)
+    inicio = hoje - timedelta(days=29)
+    
+    # Criar um conjunto de datas concluídas
+    registros_concluidos = {reg.data for reg in habito.registros if reg.concluido}
+    
+    history_list = []
+    for i in range(30):
+        dia = inicio + timedelta(days=i)
+        dia_str = dia.strftime('%Y-%m-%d')
+        history_list.append({
+            'data': dia_str,
+            'dia_mes': dia.strftime('%d/%m'),
+            'concluido': dia in registros_concluidos
+        })
+        
+    streak = calcular_streak_registros(habito.registros)
+    total_concluidos = sum(1 for item in history_list if item['concluido'])
+    taxa_sucesso = int((total_concluidos / 30) * 100)
+    
+    return jsonify({
+        'id': habito.id,
+        'nome': habito.nome,
+        'history': history_list,
+        'streak': streak,
+        'total_concluidos': total_concluidos,
+        'taxa_sucesso': taxa_sucesso
+    })
+
 
 # ==========================================
 # MÓDULO: TAREFAS
