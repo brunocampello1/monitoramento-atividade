@@ -1,0 +1,70 @@
+{% extends 'base.html' %}
+{% block content %}
+<div class="header">
+    <h1>Monitoramento de Hábitos</h1>
+    <p>Acompanhe seus hábitos dos últimos 7 dias.</p>
+</div>
+
+<form action="{{ url_for('add_habito') }}" method="POST" class="add-form">
+    <input type="text" name="nome" placeholder="Novo hábito (ex: Ler 10 páginas, Correr 5km)..." required>
+    <button type="submit">Adicionar Hábito</button>
+</form>
+
+<div class="card" style="padding: 0; overflow-x: auto;">
+    {% if habitos %}
+    <table class="habits-table">
+        <thead>
+            <tr>
+                <th class="habit-name-col">Hábito</th>
+                {% for dia in dias %}
+                <th>{{ dia.strftime('%d/%m') }}</th>
+                {% endfor %}
+            </tr>
+        </thead>
+        <tbody>
+            {% for habito in habitos %}
+            <tr>
+                <td class="habit-name-col">
+                    <div style="display: flex; justify-content: space-between; align-items: center; gap: 0.5rem;">
+                        <span>{{ habito.nome }}</span>
+                        <!-- Botão de Excluir Hábito -->
+                        <form action="{{ url_for('delete_habito', habito_id=habito.id) }}" method="POST" style="margin: 0;" onsubmit="return confirm('Tem certeza que deseja excluir este hábito?');">
+                            <button type="submit" class="delete-btn" title="Excluir hábito"><i class="ph ph-trash"></i></button>
+                        </form>
+                    </div>
+                </td>
+                
+                {% for dia in dias %}
+                <td>
+                    {% set ns = namespace(concluido=false) %}
+                    {% for reg in habito.registros %}
+                        {% if reg.data == dia %}
+                            {% set ns.concluido = reg.concluido %}
+                        {% endif %}
+                    {% endfor %}
+
+                    <div style="display: flex; justify-content: center;">
+                        <button type="button" class="toggle-btn habit-toggle {% if ns.concluido %}active{% endif %}"
+                                data-habito="{{ habito.id }}"
+                                data-data="{{ dia.strftime('%Y-%m-%d') }}"
+                                style="font-size: 1.4rem; display: flex; align-items: center;">
+                            {% if ns.concluido %}
+                                <i class="ph-fill ph-check-circle"></i>
+                            {% else %}
+                                <i class="ph ph-circle"></i>
+                            {% endif %}
+                        </button>
+                    </div>
+                </td>
+                {% endfor %}
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+    {% else %}
+    <div style="padding: 1.5rem; text-align: center; color: var(--text-secondary); font-size: 0.9rem;">
+        Nenhum hábito cadastrado ainda. Adicione seu primeiro hábito acima!
+    </div>
+    {% endif %}
+</div>
+{% endblock %}

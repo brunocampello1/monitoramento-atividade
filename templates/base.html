@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+    <meta charset="UTF-8">
+    <title>Gerenciador Pessoal</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+    <!-- Phosphor Icons para ícones modernos -->
+    <script src="https://unpkg.com/@phosphor-icons/web"></script>
+    <script defer src="{{ url_for('static', filename='app.js') }}"></script>
+    <script defer src="{{ url_for('static', filename='status.js') }}"></script>
+    <script defer src="{{ url_for('static', filename='dragdrop.js') }}"></script>
+</head>
+<body>
+    <nav class="sidebar">
+        <div class="sidebar-brand">
+            <span class="brand-mark">M</span>
+            <div>
+                <p class="brand-label">Monitoramento</p>
+                <h2>Meu Hub</h2>
+            </div>
+        </div>
+        <ul class="sidebar-menu">
+            <li><a href="{{ url_for('habitos') }}"><i class="ph ph-check-circle" style="font-size: 1rem;"></i><span>Hábitos</span></a></li>
+            <li><a href="{{ url_for('tarefas') }}"><i class="ph ph-list-checks" style="font-size: 1rem;"></i><span>Tarefas</span></a></li>
+        </ul>
+    </nav>
+    <div class="page-shell">
+        <header class="topbar">
+            <div class="topbar-copy">
+                <p>Mais foco, menos distração.</p>
+                <h1>Painel pessoal</h1>
+            </div>
+            <div class="topbar-actions">
+                <button class="theme-toggle" id="themeToggle" type="button" aria-label="Alternar tema">
+                    <i class="ph ph-moon" style="font-size: 0.9rem;"></i>
+                    <span>Escuro</span>
+                </button>
+            </div>
+        </header>
+        <main class="content">
+            {% block content %}{% endblock %}
+        </main>
+    </div>
+</body>
+</html>
